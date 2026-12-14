@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cek Survey Display NFI</title>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+body{margin:0;font:14px Poppins,system-ui,sans-serif;background:#f4f8f5;color:#0B2B26}
+header{background:#0B2B26;color:#DAF1DE;padding:12px 16px}
+h1{font-size:18px;margin:0}
+main{padding:16px}
+section{margin-bottom:24px}
+h2{font-size:15px}
+button,select,input{font:inherit;padding:6px 10px;border:1px solid #235347;border-radius:4px;background:#fff;color:#0B2B26}
+button{cursor:pointer}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+table{border-collapse:collapse;background:#fff}
+td,th{border:1px solid #DAF1DE;padding:4px 10px;text-align:left}
+.g{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));margin-top:12px}
+article{background:#fff;border:2px solid #DAF1DE;border-radius:4px;padding:8px}
+article.salah{border-color:#8a3b12;background:#fbeee8}
+article.benar{border-color:#235347}
+article img{width:100%;height:240px;object-fit:contain;background:#ddd}
+article .k img{width:56px;height:56px;object-fit:cover}
+.k{display:flex;gap:4px;flex-wrap:wrap}
+[aria-pressed=true]{background:#0B2B26;color:#DAF1DE}
+</style>
+</head>
+<body>
+<header><h1>Cek Survey Display NFI</h1></header>
+<main>
+<section class="bar">
+  <label>File survey (.xlsx) <input type="file" id="file" accept=".xlsx"></label>
+  <span id="status" role="status"></span>
+</section>
+<div id="hasil" hidden>
+  <section>
+    <h2>Salah pengisian (dicek otomatis)</h2>
+    <table id="ringkas"></table>
+  </section>
+  <section>
+    <h2>Cek foto jawaban YA</h2>
+    <p id="aturan"></p>
+    <div class="bar">
+      <label>Soal <select id="soal"><option value="15">Rak NutriSari</option><option value="16">Minimal 3 hanger</option><option value="17">Minimal 15 tier</option></select></label>
+      <label>Cabang <select id="cab"></select></label>
+      <label>Tampilkan <select id="st"><option value="">Semua</option><option value="belum">Belum dicek</option><option value="salah">Salah</option><option value="benar">Benar</option></select></label>
+      <span id="hitung"></span>
+    </div>
+    <div class="g" id="foto"></div>
+    <p><button id="lagi">Tampilkan lagi</button></p>
+  </section>
+  <section class="bar">
+    <button id="unduh">Unduh Excel yang sudah dibetulkan</button>
+    <button id="simpan">Simpan hasil cek foto</button>
+    <label>Muat hasil cek <input type="file" id="muat" accept=".json"></label>
+  </section>
+</div>
+</main>
+<script>
+const $ = i => document.getElementById(i);
+const el = (t, x) => { const e = document.createElement(t); if (x != null) e.textContent = x; return e; };
+const ATURAN = {
+  15: 'Benar: rak bertingkat rangka oranye/kekuningan, atau rak berkepala NutriSari. Rak kayu, rak toko, renceng gantung = salah.',
+  16: 'Benar: minimal 3 hanger NutriSari (kawat kuning/oranye/biru). Rak, balok/palang toko, atau hanger merek lain = salah.',
+  17: 'Benar: minimal 15 lajur NutriSari + HiLo, sejajar atau bertingkat, rak toko dihitung. Stok berbungkus atau lajur yang tidak pasti 15 = salah.'
+};
+const SULAWESI = new Set(['MANADO', 'GORONTALO', 'PALU', 'POSO', 'MAKASAR', 'MAKASSAR', 'PALOPO', 'PARE-PARE', 'BONE', 'KENDARI', 'BAU-BAU', 'MAMUJU']);
+const PHOTO = ['PHOTO', 'PHOTO2', 'PHOTO3', 'PHOTO4', 'PHOTO5'];
+
+// Aturan otomatis. rows = baris excel sebagai objek berkunci nama kolom.
+function periksa(rows) {
+  const jenis = {}, angka = v => v !== '' && !isNaN(v);
+  for (const r of rows) {
+    const j = jenis[r['QUESTION DESCRIPTION']] ??= { yn: /^(YA|YES)$/i.test(r.TARGET), n: 0, num: 0 };
+    if (r.ACTUAL !== '') { j.n++; if (angka(r.ACTUAL)) j.num++; }
+  }
+  const lihat = new Set();
+  const out = rows.map(r => {
+    const j = jenis[r['QUESTION DESCRIPTION']], a = String(r.ACTUAL).trim(), c = [];
+    let baru = a;
+    if (j.yn) {
+      if (/^(ya|yes|y)$/i.test(a)) baru = 'YA';
+      else if (/^(tidak|no|n)$/i.test(a)) baru = 'TIDAK';
+      else if (a) c.push('Jawaban bukan YA/TIDAK');
+      if (baru !== a) c.push('Penulisan diseragamkan');
+    } else if (j.num > j.n / 2 && a && !angka(a)) c.push('Harus angka');
+    const toko = '_' + String(r['STORE CODE']).replace(/\//g, '') + '_';
+    const semua = PHOTO.map(k => r[k]).filter(Boolean);
+    const foto = semua.filter(u => u.includes(toko));
+    if (foto.length < semua.length) c.push('Ada foto toko lain');
+    const kunci = r['STORE CODE'] + '|' + r['ANSWER DATE'] + '|' + r.SEQUENCE;
+    if (lihat.has(kunci)) c.push('Pertanyaan dobel'); else lihat.add(kunci);
+    return { r, kunci, baru, cek: c, foto };
+  });
+  return out;
+}
+
+// Kunjungan yang form 6 pertanyaannya (sequence 15-20) tidak lengkap.
+function tidakLengkap(data) {
+  const v = {};
+  for (const d of data) if (+d.r.SEQUENCE >= 15) (v[d.r['STORE CODE'] + '|' + d.r['ANSWER DATE']] ??= new Set()).add(+d.r.SEQUENCE);
+  const a = Object.values(v);
+  return [a.filter(s => s.size < 6).length, a.length];
+}
+
+let data = [], nama = '', tampil = [], n = 0, visit = {};
+let nilai = JSON.parse(localStorage.getItem('cekfoto') || '{}');
+const simpanLokal = () => localStorage.setItem('cekfoto', JSON.stringify(nilai));
+
+$('file').onchange = e => e.target.files[0] && baca(e.target.files[0]);
+async function baca(f) {
+  $('status').textContent = 'Membaca file, tunggu sebentar...';
+  $('hasil').hidden = true;
+  try {
+    const wb = XLSX.read(await f.arrayBuffer(), { dense: true });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const grid = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+    const h = grid.findIndex(r => r.includes('STORE CODE') && r.includes('ACTUAL'));
+    if (h < 0) throw new Error('Kolom STORE CODE dan ACTUAL tidak ditemukan.');
+    const kol = grid[h];
+    const rows = grid.slice(h + 1).filter(r => r.some(Boolean))
+      .map(r => Object.fromEntries(kol.map((k, i) => [k, r[i] ?? '']).filter(([k]) => k)));
+    nama = f.name.replace(/\.xlsx$/i, '');
+    mulai(rows);
+  } catch (err) {
+    $('status').textContent = 'Gagal membaca: ' + err.message;
+  }
+}
+
+function mulai(semua) {
+  // hanya area Sulawesi yang dipakai, termasuk di Excel hasil unduhan
+  const rows = semua.filter(r => SULAWESI.has(String(r['BRANCH NAME']).trim().toUpperCase()));
+  data = periksa(rows);
+  visit = {};
+  for (const d of data) if (d.foto.length) (visit[d.r['STORE CODE'] + '|' + d.r['ANSWER DATE']] ??= new Set(), d.foto.forEach(u => visit[d.r['STORE CODE'] + '|' + d.r['ANSWER DATE']].add(u)));
+  const c = {};
+  data.forEach(d => d.cek.forEach(x => c[x] = (c[x] || 0) + 1));
+  const [kurang, total] = tidakLengkap(data);
+  c['Kunjungan dengan 6 pertanyaan tidak lengkap (dari ' + total + ')'] = kurang;
+  $('ringkas').textContent = '';
+  for (const [k, v] of Object.entries(c).sort((a, b) => b[1] - a[1])) {
+    const tr = $('ringkas').insertRow();
+    tr.insertCell().textContent = k;
+    tr.insertCell().textContent = v.toLocaleString('id-ID');
+  }
+  $('cab').textContent = '';
+  for (const b of [...new Set(data.map(d => d.r['BRANCH NAME']))].sort()) { const o = el('option', b); o.value = b; $('cab').append(o); }
+  $('status').textContent = rows.length.toLocaleString('id-ID') + ' baris area Sulawesi (dari ' + semua.length.toLocaleString('id-ID') + ' baris).';
+  $('hasil').hidden = false;
+  saring();
+}
+
+function saring() {
+  const s = $('soal').value, b = $('cab').value, st = $('st').value;
+  const semua = data.filter(d => d.r.SEQUENCE == s && d.baru === 'YA' && d.r['BRANCH NAME'] === b);
+  tampil = semua.filter(d => !st || (nilai[d.kunci] || 'belum') === st);
+  const ada = d => d.foto.length || visit[d.r['STORE CODE'] + '|' + d.r['ANSWER DATE']] ? 1 : 0;
+  tampil.sort((x, y) => ada(y) - ada(x));
+  $('aturan').textContent = ATURAN[s];
+  n = 0; $('foto').textContent = '';
+  hitung(semua);
+  lagi();
+}
+function hitung(semua) {
+  semua ??= data.filter(d => d.r.SEQUENCE == $('soal').value && d.baru === 'YA' && d.r['BRANCH NAME'] === $('cab').value);
+  const k = v => semua.filter(d => nilai[d.kunci] === v).length;
+  $('hitung').textContent = semua.length + ' jawaban YA, ' + k('salah') + ' salah, ' + k('benar') + ' benar';
+}
+function gambar(u, alt) {
+  const a = el('a'), im = el('img');
+  a.href = u; a.target = '_blank'; a.rel = 'noreferrer';
+  im.loading = 'lazy'; im.src = u; im.alt = alt;
+  a.append(im);
+  return a;
+}
+function lagi() {
+  for (const d of tampil.slice(n, n += 24)) {
+    const art = el('article'), k = el('div'), bar = el('div'), toko = d.r['STORE NAME'];
+    k.className = 'k'; bar.className = 'bar';
+    // foto baris itu sendiri dulu; hanger/tier tidak punya foto, jadi pakai foto kunjungan
+    const foto = [...new Set([...d.foto, ...(visit[d.r['STORE CODE'] + '|' + d.r['ANSWER DATE']] || [])])];
+    if (foto.length) art.append(gambar(foto[0], 'Foto ' + toko)); else art.append(el('p', 'Tidak ada foto toko ini.'));
+    foto.slice(1).forEach(u => k.append(gambar(u, 'Foto lain ' + toko)));
+    art.append(k, el('b', toko), el('div', d.r['STORE CODE'] + ' · ' + d.r['SELER NAME'] + ' · ' + d.r['ANSWER DATE']), bar);
+    const tandai = () => {
+      art.className = nilai[d.kunci] || '';
+      [...bar.children].forEach(x => x.setAttribute('aria-pressed', x.value === nilai[d.kunci]));
+    };
+    for (const v of ['benar', 'salah']) {
+      const t = el('button', v === 'benar' ? 'Benar' : 'Salah');
+      t.value = v;
+      t.onclick = () => { if (nilai[d.kunci] === v) delete nilai[d.kunci]; else nilai[d.kunci] = v; simpanLokal(); tandai(); hitung(); };
+      bar.append(t);
+    }
+    tandai();
+    $('foto').append(art);
+  }
+  $('lagi').hidden = n >= tampil.length;
+}
+$('soal').onchange = $('cab').onchange = $('st').onchange = saring;
+$('lagi').onclick = lagi;
+
+function barisExport() {
+  return data.map(d => {
+    const salah = +d.r.SEQUENCE >= 15 && +d.r.SEQUENCE <= 17 && d.baru === 'YA' && nilai[d.kunci] === 'salah';
+    const ket = salah ? [...d.cek, 'Dicek dari foto: YA diubah TIDAK'] : d.cek;
+    return { ...d.r, ACTUAL: salah ? 'TIDAK' : d.baru, 'JAWABAN ASLI': d.r.ACTUAL, KETERANGAN: ket.join('; ') };
+  });
+}
+$('unduh').onclick = () => {
+  $('status').textContent = 'Menyusun Excel...';
+  setTimeout(() => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(barisExport()), 'WAR NFI');
+    XLSX.writeFile(wb, nama + ' - dibetulkan.xlsx', { compression: true });
+    $('status').textContent = 'Excel diunduh.';
+  }, 50);
+};
+$('simpan').onclick = () => {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(nilai)], { type: 'application/json' }));
+  a.download = 'hasil-cek-foto.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('muat').onchange = async e => {
+  try {
+    const baru = JSON.parse(await e.target.files[0].text());
+    for (const [k, v] of Object.entries(baru)) if (v === 'salah' || v === 'benar') nilai[k] = v;
+    simpanLokal(); saring();
+    $('status').textContent = 'Hasil cek dimuat.';
+  } catch { $('status').textContent = 'File hasil cek tidak terbaca.'; }
+};
+</script>
+</body>
+</html>
